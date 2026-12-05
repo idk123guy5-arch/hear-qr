@@ -80,6 +80,26 @@
   footer { margin-top: 40px; color: var(--fg-2); font-size: 14px; display: flex; gap: 8px; align-items: center; }
   footer svg { width: 16px; height: 16px; flex: none; }
 
+  .account { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -16px 0 24px; padding: 10px 10px 10px 16px; background: var(--card); border: 1px solid var(--muted); border-radius: var(--r); font-size: 14px; color: var(--fg-2); }
+  .account b { color: var(--fg); font-weight: 500; }
+  .btn-sm { min-height: 44px; padding: 0 14px; font-size: 14px; }
+  dialog { width: min(440px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--border); border-radius: var(--r); background: var(--card); color: var(--fg); }
+  dialog::backdrop { background: rgb(2 6 23 / .7); }
+  dialog h2 { font: 700 20px var(--mono); margin: 0 0 4px; }
+  dialog p { color: var(--fg-2); font-size: 14px; margin: 0 0 16px; }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: var(--bg); border-radius: 10px; margin-bottom: 16px; }
+  .seg label { min-height: 40px; display: grid; place-items: center; border-radius: 8px; cursor: pointer; color: var(--fg-2); font-size: 14px; }
+  .seg input { position: absolute; opacity: 0; }
+  .seg label:has(input:checked) { background: var(--muted); color: var(--fg); }
+  .seg label:has(input:focus-visible) { outline: 2px solid var(--fg); }
+  .field { display: grid; gap: 6px; margin-bottom: 12px; font-size: 14px; color: var(--fg-2); }
+  .field input, .field select { min-height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); font: 16px var(--sans); width: 100%; }
+  .row3 { display: grid; grid-template-columns: 84px 1fr 1fr; gap: 8px; }
+  .row3 .field { margin: 0; }
+  .form-err { color: var(--danger); font-size: 14px; min-height: 20px; margin: 4px 0 8px; }
+  .note { font-size: 13px; color: var(--fg-2); margin: 12px 0 0; }
+  .links { margin: 12px 0 0; padding-left: 18px; font: 12px var(--mono); color: var(--fg-2); word-break: break-all; max-height: 180px; overflow: auto; }
+
   @media (max-width: 480px) {
     main { padding-top: 32px; }
     .tab { font-size: 14px; gap: 6px; }
@@ -96,6 +116,40 @@
 <main>
   <h1>Hear</h1>
   <p class="lede">Scan a QR code that links to a recording and read it as text. Speech-to-text runs on this device, so the audio stays with you.</p>
+
+  <div class="account">
+    <span id="acct-text">PL Group books: not signed in</span>
+    <button class="btn btn-ghost btn-sm" id="acct-btn">Sign in</button>
+  </div>
+
+  <dialog id="login" aria-labelledby="login-title">
+    <form id="login-form" novalidate>
+      <h2 id="login-title">PL Group sign-in</h2>
+      <p id="login-why">For 樂思 book QR codes. Saved on this device only.</p>
+      <div class="seg" role="radiogroup" aria-label="Account type">
+        <label><input type="radio" name="type" value="id" checked> PL Group ID</label>
+        <label><input type="radio" name="type" value="school"> School account</label>
+      </div>
+      <div id="f-id">
+        <div class="row3">
+          <label class="field">Area<select name="area"><option>852</option><option>853</option><option>86</option></select></label>
+          <label class="field">Mobile<input name="mobile" inputmode="numeric" maxlength="8" autocomplete="tel-national"></label>
+          <label class="field">Nickname<input name="nickname" maxlength="15" autocapitalize="off" autocomplete="nickname"></label>
+        </div>
+      </div>
+      <div id="f-school" hidden>
+        <label class="field">School account<input name="user" maxlength="15" autocapitalize="off" autocomplete="username"></label>
+      </div>
+      <label class="field" style="margin-top:12px">Password<input name="password" type="password" autocomplete="current-password"></label>
+      <p class="form-err" id="login-err" role="alert"></p>
+      <div class="actions">
+        <button class="btn btn-primary" type="submit" id="login-save">Sign in and save</button>
+        <button class="btn btn-ghost" type="button" id="login-remove" hidden>Remove login</button>
+        <button class="btn btn-ghost" type="button" id="login-close">Cancel</button>
+      </div>
+      <p class="note">Your password is kept in this browser and sent only to PL Group, through this site's proxy, each time a book code is opened.</p>
+    </form>
+  </dialog>
 
   <ol class="steps" aria-label="Progress">
     <li id="st-1" class="on"><span class="n">1</span>Scan</li>
@@ -236,12 +290,86 @@ function onQR(text) {
   loadFromUrl(url.href);
 }
 
+// ---------- PL Group account ----------
+const ACCT_KEY = 'hear.plgroup';
+const getAcct = () => { try { return JSON.parse(localStorage.getItem(ACCT_KEY)); } catch { return null; } };
+let pendingPL = null;
+
+function renderAcct() {
+  const a = getAcct();
+  $('acct-text').innerHTML = '';
+  if (a) $('acct-text').append('PL Group: ', Object.assign(document.createElement('b'), { textContent: a.name }));
+  else $('acct-text').textContent = 'PL Group books: not signed in';
+  $('acct-btn').textContent = a ? 'Change' : 'Sign in';
+  $('login-remove').hidden = !a;
+}
+function openLogin(why) {
+  const f = $('login-form'), a = getAcct();
+  $('login-why').textContent = why || 'For 樂思 book QR codes. Saved on this device only.';
+  $('login-err').textContent = '';
+  if (a) { f.type.value = a.type; for (const k of ['area', 'mobile', 'nickname', 'user', 'password']) if (a[k] != null) f[k].value = a[k]; }
+  syncType(); $('login').showModal();
+}
+function syncType() {
+  const school = $('login-form').type.value === 'school';
+  $('f-id').hidden = school; $('f-school').hidden = !school;
+}
+$('login-form').addEventListener('change', e => { if (e.target.name === 'type') syncType(); });
+$('acct-btn').onclick = () => openLogin();
+$('login-close').onclick = () => { pendingPL = null; $('login').close(); };
+$('login-remove').onclick = () => { localStorage.removeItem(ACCT_KEY); renderAcct(); $('login-form').reset(); syncType(); $('login').close(); };
+$('login-form').onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target, type = f.type.value;
+  const acct = type === 'school'
+    ? { type, user: f.user.value.trim(), password: f.password.value }
+    : { type, area: f.area.value, mobile: f.mobile.value.replace(/\D/g, ''), nickname: f.nickname.value.trim(), password: f.password.value };
+  const missing = type === 'school' ? !acct.user : (!acct.mobile || !acct.nickname);
+  if (missing || !acct.password) return $('login-err').textContent = 'Fill in every field.';
+  $('login-save').disabled = true; $('login-err').textContent = ''; $('login-save').textContent = 'Checking…';
+  try {
+    const res = await fetch(PROXY + 'pl/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account: acct }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error || 'Sign-in failed (' + res.status + ')');
+    localStorage.setItem(ACCT_KEY, JSON.stringify({ ...acct, name: d.name || acct.nickname || acct.user }));
+    renderAcct(); $('login').close();
+    if (pendingPL) { const h = pendingPL; pendingPL = null; loadFromPL(h); }
+  } catch (err) { $('login-err').textContent = err.message === 'Failed to fetch' ? 'Could not reach the sign-in service. Check your connection.' : err.message; }
+  finally { $('login-save').disabled = false; $('login-save').textContent = 'Sign in and save'; }
+};
+renderAcct();
+
 function showPLGroup(href) {
-  step(2); $('audio-card').hidden = false; $('result').hidden = true; player.removeAttribute('src');
-  $('src').innerHTML = '';
-  const a = Object.assign(document.createElement('a'), { href, target: '_blank', rel: 'noopener noreferrer', textContent: href });
-  a.style.color = 'var(--accent)'; $('src').append(a);
-  setStatus('This is a PL Group book code. Its audio is behind your PL Group ID or school login: open the link, sign in, save the audio, then use the Audio file tab.', true);
+  if (getAcct()) return loadFromPL(href);
+  pendingPL = href;
+  setStatus('This book code needs your PL Group sign-in.', true);
+  openLogin('This 樂思 book code needs your PL Group ID or school account. You only sign in once on this device.');
+}
+
+async function loadFromPL(href) {
+  if (busy) return;
+  step(2); showAudio('', href); player.removeAttribute('src');
+  setStatus('Signing in to PL Group and finding the audio…'); setBar(null);
+  try {
+    const res = await fetch(PROXY + 'pl', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account: getAcct(), url: href }) });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({ error: 'PL Group answered ' + res.status }));
+      if (res.status === 401) { pendingPL = href; bar.hidden = true; setStatus(d.error, true); return openLogin(d.error + ' Check your sign-in.'); }
+      if (d.links) {
+        // Kept on screen so the page layout can be checked and the finder fixed.
+        const ul = Object.assign(document.createElement('ol'), { className: 'links' });
+        for (const l of [d.page, ...d.links]) ul.append(Object.assign(document.createElement('li'), { textContent: l }));
+        $('src').append(ul);
+      }
+      throw new Error(d.error);
+    }
+    const buf = await res.arrayBuffer();
+    player.src = URL.createObjectURL(new Blob([buf], { type: res.headers.get('Content-Type') || '' }));
+    transcribe(buf);
+  } catch (e) {
+    bar.hidden = true;
+    setStatus((e.message === 'Failed to fetch' ? 'Could not reach the sign-in service.' : e.message), true);
+  }
 }
 
 async function startCamera() {
