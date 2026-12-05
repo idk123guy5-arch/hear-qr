@@ -199,7 +199,7 @@ self.onmessage = async ({ data }) => {
   }
 };
 </script>
-<script src="jsQR.js"></script>
+<script src="zxing-reader.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const video = $('video'), statusEl = $('status'), bar = $('bar'), player = $('player');
@@ -214,13 +214,14 @@ function setBar(pct) { bar.hidden = false; bar.classList.toggle('busy', pct == n
 
 // ---------- QR ----------
 // Decode the region (sx, sy, w, h) of src; whole image by default.
-function decodeQR(src, w, h, sx = 0, sy = 0) {
-  const scale = Math.min(1, 1000 / Math.max(w, h));
+// ZXing reads codes with a big logo in the middle, which jsQR could not.
+async function decodeQR(src, w, h, sx = 0, sy = 0) {
+  const scale = Math.min(1, 2000 / Math.max(w, h));
   canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale);
   ctx.drawImage(src, sx, sy, w, h, 0, 0, canvas.width, canvas.height);
   const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const hit = jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' });
-  return hit ? hit.data : null;
+  const [hit] = await ZXingWASM.readBarcodes(img, { formats: ['QRCode'], tryHarder: true, tryInvert: true, maxNumberOfSymbols: 1 });
+  return hit?.isValid && hit.text ? hit.text : null;
 }
 
 function onQR(text) {
@@ -230,7 +231,17 @@ function onQR(text) {
   if (!url || !/^https?:$/.test(url.protocol)) {
     return setStatus('That QR code has no web link to audio. It says: "' + text.slice(0, 120) + '"', true);
   }
+  // PL Group (樂思) book codes open their own player behind a PL Group / school login.
+  if (/(^|\.)plgroup\.hk$/.test(url.hostname)) return showPLGroup(url.href);
   loadFromUrl(url.href);
+}
+
+function showPLGroup(href) {
+  step(2); $('audio-card').hidden = false; $('result').hidden = true; player.removeAttribute('src');
+  $('src').innerHTML = '';
+  const a = Object.assign(document.createElement('a'), { href, target: '_blank', rel: 'noopener noreferrer', textContent: href });
+  a.style.color = 'var(--accent)'; $('src').append(a);
+  setStatus('This is a PL Group book code. Its audio is behind your PL Group ID or school login: open the link, sign in, save the audio, then use the Audio file tab.', true);
 }
 
 async function startCamera() {
@@ -249,13 +260,13 @@ function stopCamera() {
   stream?.getTracks().forEach(t => t.stop()); stream = null;
   video.hidden = true; $('reticle').hidden = true; $('cam-empty').hidden = false;
 }
-function tick() {
+async function tick() {
   if (!scanning) return;
   if (video.readyState >= 2) {
     // Read only the centre square under the green frame, so one code on a sheet of many is picked.
     const vw = video.videoWidth, vh = video.videoHeight, side = Math.round(Math.min(vw, vh) * 0.7);
-    const text = decodeQR(video, side, side, (vw - side) >> 1, (vh - side) >> 1);
-    if (text !== null) { stopCamera(); navigator.vibrate?.(40); return onQR(text); }
+    const text = await decodeQR(video, side, side, (vw - side) >> 1, (vh - side) >> 1);
+    if (text !== null && scanning) { stopCamera(); navigator.vibrate?.(40); return onQR(text); }
   }
   setTimeout(() => requestAnimationFrame(tick), 120);
 }
@@ -267,9 +278,9 @@ async function readQRImage(file) {
   img.src = url;
   try {
     await img.decode();
-    const text = decodeQR(img, img.naturalWidth, img.naturalHeight);
+    const text = await decodeQR(img, img.naturalWidth, img.naturalHeight);
     text !== null ? onQR(text) : setStatus('No QR code found in that image. Try a sharper or closer shot.', true);
-  } catch { setStatus('Could not read that image.', true); }
+  } catch { setStatus('Could not read that image. iPhone HEIC photos only open in Safari; on a PC save the photo as JPG.', true); }
   finally { URL.revokeObjectURL(url); }
 }
 
