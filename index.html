@@ -213,10 +213,11 @@ function step(n) { [1, 2, 3].forEach(i => { $('st-' + i).className = i < n ? 'ok
 function setBar(pct) { bar.hidden = false; bar.classList.toggle('busy', pct == null); bar.firstElementChild.style.width = pct == null ? '' : pct + '%'; }
 
 // ---------- QR ----------
-function decodeQR(src, w, h) {
+// Decode the region (sx, sy, w, h) of src; whole image by default.
+function decodeQR(src, w, h, sx = 0, sy = 0) {
   const scale = Math.min(1, 1000 / Math.max(w, h));
   canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale);
-  ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
+  ctx.drawImage(src, sx, sy, w, h, 0, 0, canvas.width, canvas.height);
   const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const hit = jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' });
   return hit ? hit.data : null;
@@ -235,7 +236,7 @@ function onQR(text) {
 async function startCamera() {
   if (!navigator.mediaDevices?.getUserMedia) return setStatus('This browser cannot use the camera here. Open the page over https or localhost, or use the QR image tab.', true);
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
   } catch (e) {
     return setStatus(e.name === 'NotAllowedError' ? 'Camera access was blocked. Allow it in the address bar, or use the QR image tab.' : 'No camera found. Use the QR image tab instead.', true);
   }
@@ -251,7 +252,9 @@ function stopCamera() {
 function tick() {
   if (!scanning) return;
   if (video.readyState >= 2) {
-    const text = decodeQR(video, video.videoWidth, video.videoHeight);
+    // Read only the centre square under the green frame, so one code on a sheet of many is picked.
+    const vw = video.videoWidth, vh = video.videoHeight, side = Math.round(Math.min(vw, vh) * 0.7);
+    const text = decodeQR(video, side, side, (vw - side) >> 1, (vh - side) >> 1);
     if (text !== null) { stopCamera(); navigator.vibrate?.(40); return onQR(text); }
   }
   setTimeout(() => requestAnimationFrame(tick), 120);
