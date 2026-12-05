@@ -206,6 +206,7 @@ const video = $('video'), statusEl = $('status'), bar = $('bar'), player = $('pl
 const canvas = document.createElement('canvas');
 const ctx = canvas.getContext('2d', { willReadFrequently: true });
 let stream = null, scanning = false, worker = null, busy = false;
+const PROXY = 'https://hear-proxy.idk123guy5.workers.dev/'; // source: proxy/worker.js
 
 function setStatus(msg, err = false) { statusEl.textContent = msg; statusEl.classList.toggle('err', err); }
 function step(n) { [1, 2, 3].forEach(i => { $('st-' + i).className = i < n ? 'ok' : i === n ? 'on' : ''; }); }
@@ -280,8 +281,17 @@ async function loadFromUrl(href) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     buf = await res.arrayBuffer();
   } catch {
-    bar.hidden = true;
-    return setStatus('The audio host does not let other sites read this file. Download it from the link above, then use the Audio file tab.', true);
+    // Host blocks cross-site reads: go through our proxy (it only serves this site, audio only).
+    try {
+      setStatus('Downloading audio through the proxy…');
+      const res = await fetch(PROXY + '?url=' + encodeURIComponent(href));
+      if (!res.ok) throw new Error(await res.text());
+      buf = await res.arrayBuffer();
+      player.src = URL.createObjectURL(new Blob([buf], { type: res.headers.get('Content-Type') || '' }));
+    } catch (e) {
+      bar.hidden = true;
+      return setStatus('Could not get the audio: ' + (e.message || 'network error') + '. Download it from the link above, then use the Audio file tab.', true);
+    }
   }
   transcribe(buf);
 }
