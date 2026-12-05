@@ -9,6 +9,8 @@ const MAX_BYTES = 100 * 1024 * 1024;
 const PL = 'https://elearning.plgroup.hk';
 const UA = 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 const AUDIO_EXT = /\.(mp3|m4a|aac|wav|ogg|oga|opus|mp4|m4v|webm)(\?|#|$)/i;
+// Google OAuth Web client ID (…apps.googleusercontent.com). Google sign-in is refused until this is set.
+const GOOGLE_CLIENT_ID = 'REPLACE_WITH_GOOGLE_CLIENT_ID';
 
 export default {
   async fetch(request) {
@@ -50,8 +52,30 @@ function streamAudio(res, cors, nameHint = '') {
 }
 
 // ---------- PL Group ----------
+// Verify a Google ID token against Google's keys, so the proxy cannot be used to log in as an email
+// the caller has not actually signed into. Returns the verified email.
+const b64urlToBytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(s.length / 4) * 4, '=')), c => c.charCodeAt(0));
+async function verifyGoogle(token) {
+  if (GOOGLE_CLIENT_ID === 'REPLACE_WITH_GOOGLE_CLIENT_ID') throw fail('Google sign-in is not set up on the server yet.', 500);
+  if (typeof token !== 'string' || token.split('.').length !== 3) throw fail('Bad Google sign-in.', 400);
+  const [h, p, sig] = token.split('.');
+  const header = JSON.parse(new TextDecoder().decode(b64urlToBytes(h)));
+  const certs = await (await fetch('https://www.googleapis.com/oauth2/v3/certs')).json();
+  const jwk = certs.keys.find(k => k.kid === header.kid);
+  if (!jwk) throw fail('Google sign-in could not be verified.');
+  const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+  const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64urlToBytes(sig), new TextEncoder().encode(h + '.' + p));
+  if (!ok) throw fail('Google sign-in signature is invalid.');
+  const c = JSON.parse(new TextDecoder().decode(b64urlToBytes(p)));
+  if (!['accounts.google.com', 'https://accounts.google.com'].includes(c.iss)) throw fail('Google sign-in has a wrong issuer.');
+  if (c.aud !== GOOGLE_CLIENT_ID) throw fail('Google sign-in was issued for another app.');
+  if (!c.exp || c.exp * 1000 < Date.now()) throw fail('Google sign-in has expired. Tap Sign in with Google again.');
+  if (!c.email || c.email_verified === false) throw fail('That Google account has no verified email.');
+  return { email: c.email, name: c.name || c.email };
+}
+
 class Jar {
-  constructor() { this.c = new Map(); }
+  constructor(header) { this.c = new Map(); if (header) for (const kv of header.split('; ')) { const i = kv.indexOf('='); if (i > 0) this.c.set(kv.slice(0, i), kv.slice(i + 1)); } }
   take(res) {
     for (const sc of res.headers.getSetCookie?.() || []) {
       const kv = sc.split(';')[0], i = kv.indexOf('=');
@@ -83,6 +107,18 @@ const fail = (msg, status = 401) => Object.assign(new Error(msg), { status });
 
 async function login(jar, a) {
   await go(jar, PL + '/index.php/login');
+  if (a.type === 'google') {
+    const g = await verifyGoogle(a.token);
+    const { res } = await go(jar, PL + '/index.php/LoginDone', form({ party: 'google', id: g.email }));
+    const d = parse(await res.text());
+    if (d?.code != 200 || !d.data) {
+      throw fail(d?.code == 201 || d?.code == 404
+        ? 'This Google account (' + g.email + ') has no PL Group account. Sign up at PL Group first, or use your PL Group ID.'
+        : (d?.error_msg || 'PL Group did not accept this Google account.'));
+    }
+    await go(jar, PL + '/index.php/Api/setsession', form({ data: JSON.stringify({ user_id: d.data.user_id, user_type: d.data.user_type, user_nickname: d.data.user_nickname }) }));
+    return { name: d.data.user_nickname || g.name };
+  }
   if (a.type === 'school') {
     if (!a.user || !a.password) throw fail('Enter your school account and password.', 400);
     const { res } = await go(jar, PL + '/index.php/login/ajaxschoollogin', form({ loginname: a.user, loginpw: a.password }));
@@ -114,9 +150,16 @@ function findAudio(html, base) {
 async function plGroup(request, path, cors) {
   let body;
   try { body = await request.json(); } catch { throw fail('Bad request', 400); }
-  const jar = new Jar();
-  const who = await login(jar, body.account || {});
-  if (path === '/pl/check') return json({ ok: true, name: who.name }, 200, cors);
+  const acct = body.account || {};
+  let jar, who;
+  // Google tokens are one-time, so after sign-in we reuse the PL Group session for later book codes.
+  if (acct.type === 'google' && acct.session && path === '/pl') {
+    jar = new Jar(acct.session);
+  } else {
+    jar = new Jar();
+    who = await login(jar, acct);
+  }
+  if (path === '/pl/check') return json({ ok: true, name: who.name, session: acct.type === 'google' ? jar.header : undefined }, 200, cors);
 
   let target;
   try { target = new URL(body.url); } catch {}
@@ -124,7 +167,11 @@ async function plGroup(request, path, cors) {
   if (!target || target.protocol !== 'https:' || target.hostname !== 'elearning.plgroup.hk') throw fail('Not a PL Group link', 400);
 
   const { res, url } = await go(jar, target.href);
-  if (/\/login\b/i.test(url)) throw fail('Signed in, but PL Group still asks to sign in. This account may not have this book.', 403);
+  if (/\/login\b/i.test(url)) {
+    // A reused Google session has expired: ask the client to sign in with Google again.
+    if (acct.type === 'google' && acct.session) throw fail('Your Google sign-in has expired. Tap Sign in with Google again.', 401);
+    throw fail('Signed in, but PL Group still asks to sign in. This account may not have this book.', 403);
+  }
   const ctype = res.headers.get('Content-Type') || '';
   if (/^(audio|video)\//i.test(ctype)) return streamAudio(res, cors);
   const html = await res.text();

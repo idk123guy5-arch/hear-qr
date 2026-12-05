@@ -99,6 +99,9 @@
   .form-err { color: var(--danger); font-size: 14px; min-height: 20px; margin: 4px 0 8px; }
   .note { font-size: 13px; color: var(--fg-2); margin: 12px 0 0; }
   .links { margin: 12px 0 0; padding-left: 18px; font: 12px var(--mono); color: var(--fg-2); word-break: break-all; max-height: 180px; overflow: auto; }
+  #gbtn { display: flex; justify-content: center; margin-bottom: 12px; min-height: 40px; }
+  .or { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; color: var(--fg-2); font-size: 13px; }
+  .or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 
   @media (max-width: 480px) {
     main { padding-top: 32px; }
@@ -126,6 +129,10 @@
     <form id="login-form" novalidate>
       <h2 id="login-title">PL Group sign-in</h2>
       <p id="login-why">For 樂思 book QR codes. Saved on this device only.</p>
+      <div id="google-block" hidden>
+        <div id="gbtn"></div>
+        <div class="or"><span>or</span></div>
+      </div>
       <div class="seg" role="radiogroup" aria-label="Account type">
         <label><input type="radio" name="type" value="id" checked> PL Group ID</label>
         <label><input type="radio" name="type" value="school"> School account</label>
@@ -147,7 +154,7 @@
         <button class="btn btn-ghost" type="button" id="login-remove" hidden>Remove login</button>
         <button class="btn btn-ghost" type="button" id="login-close">Cancel</button>
       </div>
-      <p class="note">Your password is kept in this browser and sent only to PL Group, through this site's proxy, each time a book code is opened.</p>
+      <p class="note">Signed in only on this device. A PL Group ID or school password is kept in this browser; Google sign-in stores a PL Group session instead, never your Google password. Everything is sent only to PL Group, through this site's proxy.</p>
     </form>
   </dialog>
 
@@ -253,6 +260,7 @@ self.onmessage = async ({ data }) => {
   }
 };
 </script>
+<script src="https://accounts.google.com/gsi/client" async onload="window.onGoogleLoad&&window.onGoogleLoad()"></script>
 <script src="zxing-reader.js"></script>
 <script>
 const $ = id => document.getElementById(id);
@@ -261,6 +269,8 @@ const canvas = document.createElement('canvas');
 const ctx = canvas.getContext('2d', { willReadFrequently: true });
 let stream = null, scanning = false, worker = null, busy = false;
 const PROXY = 'https://hear-proxy.idk123guy5.workers.dev/'; // source: proxy/worker.js
+// Google OAuth Web client ID. Empty = Google sign-in hidden. Must match the proxy's GOOGLE_CLIENT_ID.
+const GOOGLE_CLIENT_ID = '';
 
 function setStatus(msg, err = false) { statusEl.textContent = msg; statusEl.classList.toggle('err', err); }
 function step(n) { [1, 2, 3].forEach(i => { $('st-' + i).className = i < n ? 'ok' : i === n ? 'on' : ''; }); }
@@ -307,8 +317,8 @@ function openLogin(why) {
   const f = $('login-form'), a = getAcct();
   $('login-why').textContent = why || 'For 樂思 book QR codes. Saved on this device only.';
   $('login-err').textContent = '';
-  if (a) { f.type.value = a.type; for (const k of ['area', 'mobile', 'nickname', 'user', 'password']) if (a[k] != null) f[k].value = a[k]; }
-  syncType(); $('login').showModal();
+  if (a && a.type !== 'google') { f.type.value = a.type; for (const k of ['area', 'mobile', 'nickname', 'user', 'password']) if (a[k] != null) f[k].value = a[k]; }
+  syncType(); showGoogle(); $('login').showModal();
 }
 function syncType() {
   const school = $('login-form').type.value === 'school';
@@ -338,6 +348,40 @@ $('login-form').onsubmit = async e => {
   finally { $('login-save').disabled = false; $('login-save').textContent = 'Sign in and save'; }
 };
 renderAcct();
+
+// ---------- Google sign-in ----------
+let googleReady = false;
+function initGoogle() {
+  if (!GOOGLE_CLIENT_ID || !window.google?.accounts?.id || googleReady) return;
+  google.accounts.id.initialize({ client_id: GOOGLE_CLIENT_ID, callback: onGoogleCredential, auto_select: false });
+  googleReady = true;
+}
+window.onGoogleLoad = initGoogle; // called when the GIS script finishes loading
+async function onGoogleCredential(resp) {
+  // resp.credential is a short-lived Google ID token; the proxy verifies it, never the page.
+  const acct = { type: 'google', token: resp.credential };
+  $('login-err').textContent = ''; setStatus('Checking your Google sign-in…');
+  try {
+    const res = await fetch(PROXY + 'pl/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account: acct }) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error || 'Google sign-in failed (' + res.status + ')');
+    // Store the PL Group session, not the Google token.
+    localStorage.setItem(ACCT_KEY, JSON.stringify({ type: 'google', name: d.name, session: d.session }));
+    renderAcct(); $('login').close(); setStatus('');
+    if (pendingPL) { const h = pendingPL; pendingPL = null; loadFromPL(h); }
+  } catch (err) {
+    $('login-err').textContent = err.message;
+    if (!$('login').open) openLogin(err.message);
+  }
+}
+function showGoogle() {
+  const block = $('google-block');
+  if (!GOOGLE_CLIENT_ID) { block.hidden = true; return; }
+  initGoogle();
+  if (!googleReady) { block.hidden = true; return; }
+  block.hidden = false;
+  google.accounts.id.renderButton($('gbtn'), { theme: 'filled_blue', size: 'large', text: 'signin_with', shape: 'pill', width: 300 });
+}
 
 function showPLGroup(href) {
   if (getAcct()) return loadFromPL(href);
