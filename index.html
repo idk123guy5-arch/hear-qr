@@ -270,7 +270,7 @@ const ctx = canvas.getContext('2d', { willReadFrequently: true });
 let stream = null, scanning = false, worker = null, busy = false;
 const PROXY = 'https://hear-proxy.idk123guy5.workers.dev/'; // source: proxy/worker.js
 // Google OAuth Web client ID. Empty = Google sign-in hidden. Must match the proxy's GOOGLE_CLIENT_ID.
-const GOOGLE_CLIENT_ID = '';
+const GOOGLE_CLIENT_ID = '626261462068-hvl0sug8g4fio6ebk9o2h2uthi55n8n6.apps.googleusercontent.com';
 
 function setStatus(msg, err = false) { statusEl.textContent = msg; statusEl.classList.toggle('err', err); }
 function step(n) { [1, 2, 3].forEach(i => { $('st-' + i).className = i < n ? 'ok' : i === n ? 'on' : ''; }); }

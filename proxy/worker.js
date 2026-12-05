@@ -10,7 +10,7 @@ const PL = 'https://elearning.plgroup.hk';
 const UA = 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 const AUDIO_EXT = /\.(mp3|m4a|aac|wav|ogg|oga|opus|mp4|m4v|webm)(\?|#|$)/i;
 // Google OAuth Web client ID (…apps.googleusercontent.com). Google sign-in is refused until this is set.
-const GOOGLE_CLIENT_ID = 'REPLACE_WITH_GOOGLE_CLIENT_ID';
+const GOOGLE_CLIENT_ID = '626261462068-hvl0sug8g4fio6ebk9o2h2uthi55n8n6.apps.googleusercontent.com';
 
 export default {
   async fetch(request) {
@@ -59,14 +59,15 @@ async function verifyGoogle(token) {
   if (GOOGLE_CLIENT_ID === 'REPLACE_WITH_GOOGLE_CLIENT_ID') throw fail('Google sign-in is not set up on the server yet.', 500);
   if (typeof token !== 'string' || token.split('.').length !== 3) throw fail('Bad Google sign-in.', 400);
   const [h, p, sig] = token.split('.');
-  const header = JSON.parse(new TextDecoder().decode(b64urlToBytes(h)));
+  let header, c, sigBytes;
+  try { header = JSON.parse(new TextDecoder().decode(b64urlToBytes(h))); c = JSON.parse(new TextDecoder().decode(b64urlToBytes(p))); sigBytes = b64urlToBytes(sig); }
+  catch { throw fail('Bad Google sign-in.', 400); }
   const certs = await (await fetch('https://www.googleapis.com/oauth2/v3/certs')).json();
   const jwk = certs.keys.find(k => k.kid === header.kid);
   if (!jwk) throw fail('Google sign-in could not be verified.');
   const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
-  const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64urlToBytes(sig), new TextEncoder().encode(h + '.' + p));
+  const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, sigBytes, new TextEncoder().encode(h + '.' + p));
   if (!ok) throw fail('Google sign-in signature is invalid.');
-  const c = JSON.parse(new TextDecoder().decode(b64urlToBytes(p)));
   if (!['accounts.google.com', 'https://accounts.google.com'].includes(c.iss)) throw fail('Google sign-in has a wrong issuer.');
   if (c.aud !== GOOGLE_CLIENT_ID) throw fail('Google sign-in was issued for another app.');
   if (!c.exp || c.exp * 1000 < Date.now()) throw fail('Google sign-in has expired. Tap Sign in with Google again.');
